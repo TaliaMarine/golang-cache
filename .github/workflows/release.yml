@@ -1,0 +1,120 @@
+name: Release
+
+# Fires on a version tag (vX.Y.Z), pushed by hand once you're happy with
+# main. Builds cross-compiled binaries + a multi-arch container image and
+# publishes both. workflow_dispatch lets you re-run/publish an existing
+# tag without re-pushing it.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing version tag to (re-)publish, e.g. v0.2.0"
+        required: true
+
+permissions:
+  contents: write # to create the GitHub Release and upload binaries
+  packages: write # to push to ghcr.io
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - id: tag
+        env:
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RAW_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$RAW_TAG' doesn't look like a vX.Y.Z tag"
+            exit 1
+          fi
+          {
+            echo "tag=$RAW_TAG"
+            echo "version=${RAW_TAG#v}"
+          } >> "$GITHUB_OUTPUT"
+
+  binaries:
+    name: Binary (${{ matrix.goarch }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Build
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          out="golang-cache_${VERSION}_linux_${GOARCH}"
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+            -o "dist/${out}" ./cmd/golang-cache
+          (cd dist && sha256sum "${out}" > "${out}.sha256")
+
+      - name: Upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "${{ needs.prepare.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --title "${{ needs.prepare.outputs.tag }}" \
+            --notes "See CHANGELOG.md" \
+            --verify-tag \
+            || true # the release may already exist (re-run / another matrix leg)
+          gh release upload "${{ needs.prepare.outputs.tag }}" dist/* \
+            --repo "${{ github.repository }}" \
+            --clobber
+
+  docker:
+    name: Docker image
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: VERSION=${{ needs.prepare.outputs.version }}
+          push: true
+          platforms: linux/amd64,linux/arm64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: |
+            ghcr.io/taliamarine/golang-cache:${{ needs.prepare.outputs.version }}
+            ghcr.io/taliamarine/golang-cache:latest

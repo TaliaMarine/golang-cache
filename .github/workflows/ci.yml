@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-test:
+    name: Lint & test
+    runs-on: ubuntu-latest
+
+    env:
+      GCACHE_TEST_S3_ENDPOINT: http://localhost:9000
+      GCACHE_TEST_S3_ACCESS_KEY_ID: minioadmin
+      GCACHE_TEST_S3_SECRET_ACCESS_KEY: minioadmin
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - run: go build ./...
+
+      - run: go vet ./...
+
+      - name: gofmt
+        run: gofmt -l . | tee /tmp/gofmt.out && test ! -s /tmp/gofmt.out
+
+      # The S3 integration tests, and the end-to-end GOCACHEPROG smoke
+      # test, are skipped unless GCACHE_TEST_S3_ENDPOINT is set — see
+      # internal/storage/s3_integration_test.go and e2e/smoke_test.go.
+      # MinIO (per the design doc: "MinIO if simpler") is started by hand
+      # here rather than as a GitHub Actions `services:` container,
+      # because the published minio/minio image's default CMD ("minio",
+      # with no subcommand) isn't a runnable server by itself, and
+      # `services:` has no way to override CMD/args — only `docker run`
+      # does. The backend code itself is generic S3-compatible and is
+      # what actually gets validated against RustFS in production.
+      - name: Start MinIO (S3-compatible test server)
+        run: |
+          set -euo pipefail
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER=minioadmin \
+            -e MINIO_ROOT_PASSWORD=minioadmin \
+            minio/minio server /data
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:9000/minio/health/live >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::MinIO did not become healthy in time"
+          docker logs minio || true
+          exit 1
+
+      - name: Test (unit + S3 integration + end-to-end smoke test)
+        run: go test -race -timeout 10m ./...
+
+      - name: Stop MinIO
+        if: always()
+        run: docker rm -f minio || true
+
+  docker:
+    name: Docker build (no push)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
