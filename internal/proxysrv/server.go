@@ -82,7 +82,16 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, actionID []by
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.Copy(w, body); err != nil {
-		s.log.Warn("proxy get: error streaming body to client", "err", err)
+		// The go command routinely cancels in-flight Get requests it no
+		// longer needs (e.g. when the GOCACHEPROG child process exits at
+		// the end of a build, with prefetches still in flight) -- that's
+		// normal client-driven teardown, not a server problem, so it's
+		// logged quietly rather than at Warn.
+		if r.Context().Err() != nil {
+			s.log.Debug("proxy get: client went away while streaming body", "err", err)
+		} else {
+			s.log.Warn("proxy get: error streaming body to client", "err", err)
+		}
 	}
 }
 
