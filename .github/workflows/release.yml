@@ -116,5 +116,6 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           tags: |
+            ghcr.io/taliamarine/golang-cache:${{ needs.prepare.outputs.tag }}
             ghcr.io/taliamarine/golang-cache:${{ needs.prepare.outputs.version }}
             ghcr.io/taliamarine/golang-cache:latest
