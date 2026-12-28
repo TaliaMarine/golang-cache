@@ -3,7 +3,7 @@
 # plain binary inside a CI job/runner image, not from this image — but
 # nothing stops you from using it for those too.)
 
-FROM golang:1.25-bookworm AS build
+FROM golang:1.27.5-bookworm AS build
 WORKDIR /src
 
 COPY go.mod go.sum ./
