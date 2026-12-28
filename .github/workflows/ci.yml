@@ -40,36 +40,36 @@ jobs:
       # The S3 integration tests, and the end-to-end GOCACHEPROG smoke
       # test, are skipped unless GCACHE_TEST_S3_ENDPOINT is set — see
       # internal/storage/s3_integration_test.go and e2e/smoke_test.go.
-      # MinIO (per the design doc: "MinIO if simpler") is started by hand
-      # here rather than as a GitHub Actions `services:` container,
-      # because the published minio/minio image's default CMD ("minio",
-      # with no subcommand) isn't a runnable server by itself, and
-      # `services:` has no way to override CMD/args — only `docker run`
-      # does. The backend code itself is generic S3-compatible and is
-      # what actually gets validated against RustFS in production.
-      - name: Start MinIO (S3-compatible test server)
+      # Uses RustFS (the actual production backend) rather than MinIO:
+      # minio/minio on Docker Hub started failing to pull from GitHub-hosted
+      # runners ("pull access denied") even though it worked fine locally —
+      # a Docker Hub access/rate-limit issue independent of this code.
+      # RustFS is started by hand rather than as a `services:` container
+      # because `services:` has no way to pass the CMD args a plain
+      # `docker run` can.
+      - name: Start RustFS (S3-compatible test server)
         run: |
           set -euo pipefail
-          docker run -d --name minio -p 9000:9000 \
-            -e MINIO_ROOT_USER=minioadmin \
-            -e MINIO_ROOT_PASSWORD=minioadmin \
-            minio/minio server /data
+          docker run -d --name rustfs -p 9000:9000 \
+            -e RUSTFS_ACCESS_KEY=minioadmin \
+            -e RUSTFS_SECRET_KEY=minioadmin \
+            rustfs/rustfs:1.0.4
           for i in $(seq 1 30); do
-            if curl -sf http://localhost:9000/minio/health/live >/dev/null; then
+            if curl -sf http://localhost:9000/health >/dev/null; then
               exit 0
             fi
             sleep 1
           done
-          echo "::error::MinIO did not become healthy in time"
-          docker logs minio || true
+          echo "::error::RustFS did not become healthy in time"
+          docker logs rustfs || true
           exit 1
 
       - name: Test (unit + S3 integration + end-to-end smoke test)
         run: go test -race -timeout 10m ./...
 
-      - name: Stop MinIO
+      - name: Stop RustFS
         if: always()
-        run: docker rm -f minio || true
+        run: docker rm -f rustfs || true
 
   docker:
     name: Docker build (no push)

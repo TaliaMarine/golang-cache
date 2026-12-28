@@ -7,9 +7,9 @@ not a fork or port of any existing `GOCACHEPROG` implementation.
 
 It lets ephemeral CI build/test pods (and `docker buildx` build stages)
 share a single, persistent Go build cache backed by any S3-compatible
-object store — primarily [RustFS](https://github.com/rustfs/rustfs), but
-also tested against [MinIO](https://min.io), and should work unmodified
-against AWS S3 itself.
+object store — primarily [RustFS](https://github.com/rustfs/rustfs), the
+production backend and also what CI tests against, and should work
+unmodified against AWS S3 or MinIO too.
 
 The headline feature is **sliding-TTL / refresh-on-hit**: a bucket
 lifecycle rule can expire objects by days-since-last-modified (cheap,
@@ -196,16 +196,16 @@ go test ./...
 # Also run the S3 integration tests and the end-to-end GOCACHEPROG smoke
 # test (a real `go build`, twice, against a real S3-compatible server) —
 # both are skipped automatically unless GCACHE_TEST_S3_ENDPOINT is set:
-docker run -d --name minio -p 9000:9000 \
-  -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-  minio/minio server /data
+docker run -d --name rustfs -p 9000:9000 \
+  -e RUSTFS_ACCESS_KEY=minioadmin -e RUSTFS_SECRET_KEY=minioadmin \
+  rustfs/rustfs:1.0.4
 
 export GCACHE_TEST_S3_ENDPOINT=http://localhost:9000
 export GCACHE_TEST_S3_ACCESS_KEY_ID=minioadmin
 export GCACHE_TEST_S3_SECRET_ACCESS_KEY=minioadmin
 go test -race ./...
 
-docker rm -f minio
+docker rm -f rustfs
 ```
 
 The integration tests create their own test bucket(s) if they don't
