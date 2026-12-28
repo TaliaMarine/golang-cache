@@ -9,6 +9,7 @@ package storage_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -172,6 +173,47 @@ func TestS3Backend_PutThenGet_RoundTrips(t *testing.T) {
 	}
 	if !bytes.Equal(got, body) {
 		t.Errorf("body = %q, want %q", got, body)
+	}
+}
+
+// TestS3Backend_Get_FullBodyReadableAfterReturn is a regression test for a
+// bug where Get's context was cancelled (via a deferred cancel) the instant
+// Get returned, before the caller had a chance to read the body it was
+// just handed -- fine for small, already-buffered bodies, but it truncated
+// reads of anything still streaming off the wire (observed as "unexpected
+// EOF" / "context canceled" against a real RustFS backend). Uses
+// incompressible random data so compression can't shrink it down to
+// something fully buffered by the time Get returns.
+func TestS3Backend_Get_FullBodyReadableAfterReturn(t *testing.T) {
+	backend := testBackend(t)
+	ctx := context.Background()
+
+	actionID := randomID(t)
+	outputID := randomID(t)
+	body := make([]byte, 4<<20) // 4 MiB, incompressible
+	if _, err := rand.Read(body); err != nil {
+		t.Fatalf("generating random body: %v", err)
+	}
+
+	if err := backend.Put(ctx, actionID, outputID, bytes.NewReader(body), int64(len(body))); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	_, gotBody, gotSize, err := backend.Get(ctx, actionID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	defer gotBody.Close()
+
+	if gotSize != int64(len(body)) {
+		t.Fatalf("Size = %d, want %d", gotSize, len(body))
+	}
+	got, err := io.ReadAll(gotBody)
+	if err != nil {
+		t.Fatalf("reading body after Get returned: %v", err)
+	}
+	if !bytes.Equal(got, body) {
+		t.Fatalf("body round trip mismatch (got %d bytes, want %d)", len(got), len(body))
 	}
 }
 

@@ -140,14 +140,22 @@ func (s *S3Backend) Get(ctx context.Context, actionID []byte) ([]byte, io.ReadCl
 		return nil, nil, 0, ErrNotFound
 	}
 
+	// Note: cancel is deliberately NOT deferred here (same reasoning as
+	// HTTPBackend.Get). GetObject returning only means headers/metadata
+	// arrived -- the caller still has to read the whole body afterwards,
+	// and an immediately-deferred cancel would abort that read partway
+	// through (seen in practice as "context canceled" errors truncating
+	// larger objects while small, already-buffered ones happened to
+	// survive). On every error path below, cancel explicitly before
+	// returning; on success, cancelOnClose defers it to body.Close().
 	getCtx, cancel := context.WithTimeout(ctx, s.getTimeout)
-	defer cancel()
 
 	out, err := s.client.GetObject(getCtx, &s3.GetObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key(actionID)),
 	})
 	if err != nil {
+		cancel()
 		if isNotFound(err) {
 			s.breaker.RecordSuccess()
 			s.incMisses()
@@ -166,6 +174,7 @@ func (s *S3Backend) Get(ctx context.Context, actionID []byte) ([]byte, io.ReadCl
 	outputID, err := hex.DecodeString(outputIDHex)
 	if err != nil {
 		out.Body.Close()
+		cancel()
 		s.log.Warn("s3 object missing/invalid output-id metadata", "action_id", key(actionID))
 		s.incMisses()
 		return nil, nil, 0, ErrNotFound
@@ -179,6 +188,7 @@ func (s *S3Backend) Get(ctx context.Context, actionID []byte) ([]byte, io.ReadCl
 	body, err := compress.DecompressingReader(out.Body)
 	if err != nil {
 		out.Body.Close()
+		cancel()
 		s.log.Warn("s3 object failed to decompress", "action_id", key(actionID), "err", err)
 		s.incMisses()
 		return nil, nil, 0, ErrNotFound
@@ -188,7 +198,7 @@ func (s *S3Backend) Get(ctx context.Context, actionID []byte) ([]byte, io.ReadCl
 	s.log.Debug("cache hit", "action_id", key(actionID))
 	s.maybeRefresh(key(actionID), out.Expires, out.Metadata)
 
-	return outputID, body, size, nil
+	return outputID, &cancelOnClose{ReadCloser: body, cancel: cancel}, size, nil
 }
 
 // maybeRefresh fires an asynchronous CopyObject-onto-self to bump both
