@@ -76,6 +76,9 @@ func Load() (*Config, error) {
 		if c.TTLRefreshThreshold, err = strconv.ParseFloat(v, 64); err != nil {
 			return nil, fmt.Errorf("GCACHE_TTL_REFRESH_THRESHOLD: %w", err)
 		}
+		if c.TTLRefreshThreshold < 0 || c.TTLRefreshThreshold > 1 {
+			return nil, fmt.Errorf("GCACHE_TTL_REFRESH_THRESHOLD: %v out of range [0,1]", c.TTLRefreshThreshold)
+		}
 	}
 	if v := os.Getenv("GCACHE_GET_TIMEOUT"); v != "" {
 		if c.GetTimeout, err = time.ParseDuration(v); err != nil {
