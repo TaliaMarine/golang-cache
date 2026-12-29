@@ -119,3 +119,4 @@ jobs:
             ghcr.io/taliamarine/golang-cache:${{ needs.prepare.outputs.tag }}
             ghcr.io/taliamarine/golang-cache:${{ needs.prepare.outputs.version }}
             ghcr.io/taliamarine/golang-cache:latest
+          annotations: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
